@@ -1,0 +1,7 @@
+pymupdf
+PyQt5
+
+# Opzionali
+# weasyprint      # esportazione PDF alternativa (su Windows richiede Pango/MSYS2)
+# sounddevice     # lettura vocale
+# piper-tts       # voci sintetiche per la lettura vocale

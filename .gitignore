@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+build/
+dist/
+
+# Dati dell'applicazione e documenti di prova: non vanno mai nel repo
+dati/
+pdf_study_desk_raccolta.json
+*.pdf
+*.epub
+*.odt
+*.ott
+*.docx
+*.dotx
+*.doc
+*.rtf
+
+# Cache e modelli scaricati
+cache/
+*.onnx
+*.onnx.json
+
+# Segreti e configurazioni locali
+.env
+*.key
+*.pem
+*.db
+*.sqlite
+*.sqlite3
+
+# Editor e sistema operativo
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
