@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PDF Study Desk
+Lettore PDF study desk
 Visualizza file PDF con fedeltà reale (le pagine sono renderizzate come
 immagini, non ricostruite da testo estratto): niente perdita di layout,
 tabelle, colonne o formattazione rispetto all'originale.
@@ -107,9 +107,20 @@ def _svuota_temp_app():
 
 def crea_impostazioni():
     """QSettings in un file .ini nella cartella dati dell'app (al posto del
-    registro di Windows / ~/.config)."""
+    registro di Windows / ~/.config). Alla prima esecuzione copia le
+    impostazioni gia' esistenti nella vecchia posizione."""
     from PyQt5.QtCore import QSettings as _QS
-    return _QS(str(FILE_IMPOSTAZIONI), _QS.IniFormat)
+    nuovo = not FILE_IMPOSTAZIONI.exists()
+    s = _QS(str(FILE_IMPOSTAZIONI), _QS.IniFormat)
+    if nuovo:
+        try:
+            vecchie = _QS('PDFstudydesk', 'PDFstudydesk')
+            for k in vecchie.allKeys():
+                s.setValue(k, vecchie.value(k))
+            s.sync()
+        except Exception:
+            pass
+    return s
 
 # --- Adattamenti Windows (eseguiti PRIMA di importare WeasyPrint) ----------
 if IS_WINDOWS:
@@ -125,7 +136,7 @@ if IS_WINDOWS:
     try:
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            "PDFStudyDesk.App.1")
+            "PDFstudydesk.App.2")
     except Exception:
         pass
 
@@ -237,7 +248,7 @@ def _sezione_configurazione() -> str:
         return None
 
     out = ["═══ 13. IMPOSTAZIONI DA MODIFICARE NEL FILE SORGENTE ═══",
-           "Apri pdf_study_desk.pyw con un editor di testo, vai alla riga indicata, cambia il valore",
+           "Apri leggi_pdf.pyw con un editor di testo, vai alla riga indicata, cambia il valore",
            "dopo il segno = e riavvia il programma. I numeri di riga sono letti dal file",
            "in uso. Quasi tutte le costanti stanno nella classe Config; quelle ESPORTA_* sono",
            "poco prima di essa.",
@@ -1025,7 +1036,7 @@ def scrivi_pdf_da_html(html_completo: str, percorso: str) -> str:
 # COSTANTI E CONFIGURAZIONE
 # ============================================================================
 class Config:
-    APP_NAME = "PDF Study Desk"
+    APP_NAME = "PDF study desk"
     APP_VERSION = "3.1"
 
     # EPUB: impaginazione del libro quando viene convertito in PDF
@@ -1111,7 +1122,7 @@ class Config:
     # La raccolta viene salvata DENTRO il PDF, come file allegato interno
     # con questo nome (salvataggio incrementale: il contenuto originale
     # del PDF non viene riscritto, in coda viene aggiunto solo l'allegato)
-    NOME_ALLEGATO_RACCOLTA = "pdf_study_desk_raccolta.json"
+    NOME_ALLEGATO_RACCOLTA = "lettore_pdf_raccolta.json"
     RITARDO_SALVATAGGIO_MS = 1500  # attesa dopo l'ultima modifica prima di scrivere nel PDF
 
     # False = le modifiche alle evidenziazioni restano in memoria e vengono scritte
@@ -1143,11 +1154,11 @@ class Config:
     # riconoscono dall'autore (campo "titolo") e vengono ricreate a ogni
     # salvataggio; quelle di altri programmi non vengono mai toccate.
     SCRIVI_ANNOTAZIONI_PDF = True
-    AUTORE_ANNOTAZIONI = "PDF Study Desk"
+    AUTORE_ANNOTAZIONI = "PDF study desk"
     COLORE_ANNOTAZIONI = (1.0, 0.88, 0.24)   # giallo (RGB 0-1)
     # Testo aggiunto a mano (strumento "T Testo" dell'anteprima): annotazioni di testo
     # standard, riconosciute dall'autore (diverso da quello delle evidenziazioni)
-    AUTORE_TESTO_AGGIUNTO = "PDF Study Desk (testo)"
+    AUTORE_TESTO_AGGIUNTO = "PDF study desk (testo)"
     TESTO_DIMENSIONE_PREDEFINITA = 11
     # Spostando un testo aggiunto compaiono linee guida tratteggiate quando un suo bordo, il centro
     # o la linea di base coincidono con quelli di un altro testo della pagina; il testo vi si
@@ -1233,7 +1244,7 @@ class Config:
     # navigabile da Foxit, Acrobat, ecc. (l'allegato interno resta, serve a questo
     # programma). I segnalibri gia' presenti nel PDF non vengono toccati.
     SCRIVI_SEGNALIBRI_PDF = True
-    TITOLO_SEGNALIBRI_RACCOLTA = "Raccolta evidenziazioni (PDF Study Desk)"
+    TITOLO_SEGNALIBRI_RACCOLTA = "Raccolta evidenziazioni (PDF study desk)"
     SEGNALIBRO_MAX_CARATTERI = 70
     ORDINA_SEGNALIBRI_PER_POSIZIONE = True  # False = nell'ordine della raccolta
     OPACITA_TRATTO_ANNOTAZIONI = 0.45        # solo per i tratti a pennarello
@@ -1320,7 +1331,7 @@ class Config:
         "viola":   {"nome": "Viola",     "colore": QColor(140, 70, 200)},
     }
     COLORE_SEGNALIBRO_PREDEFINITO = "azzurro"
-    TITOLO_SEGNALIBRI_UTENTE = "Segnalibri (PDF Study Desk)"   # gruppo nell'indice del PDF
+    TITOLO_SEGNALIBRI_UTENTE = "Segnalibri (PDF study desk)"   # gruppo nell'indice del PDF
 
     # Ricerca testuale in tutti i PDF aperti
     RICERCA_MAX_PAROLE = 10           # parole ammesse nella casella di ricerca
@@ -4106,7 +4117,7 @@ class CanvasPDF(QWidget):
             self._copia_flash = None
             self.update()
 
-    def __init__(self, finestra: 'PdfStudyDesk'):
+    def __init__(self, finestra: 'LettorePDF'):
         super().__init__()
         self.finestra = finestra
         self._timer_freccia = QTimer(self)
@@ -6339,7 +6350,7 @@ class VisualizzatorePDF(QWidget):
     finestra principale): si possono raccogliere porzioni da PDF diversi
     passando da un tab all'altro."""
 
-    def __init__(self, finestra: 'PdfStudyDesk'):
+    def __init__(self, finestra: 'LettorePDF'):
         super().__init__()
         self.finestra = finestra
         self.documento = None  # fitz.Document
@@ -6452,7 +6463,7 @@ class VisualizzatorePDF(QWidget):
         """Una forma fissata e' stata spostata o ridimensionata: aggiorna elenco e salvataggio.
 
         Come freccia_modificata(), delega alla finestra principale: raccolta_modificata
-        e _richiedi_salvataggio appartengono a PdfStudyDesk, non a VisualizzatorePDF.
+        e _richiedi_salvataggio appartengono a LettorePDF, non a VisualizzatorePDF.
         """
         self.finestra.raccolta_modificata()
         self.finestra._richiedi_salvataggio({self.percorso_corrente})
@@ -8653,7 +8664,7 @@ class VisualizzatorePDF(QWidget):
 # ============================================================================
 # TAB TRASCINABILI TRA FINESTRE / ISTANZE
 # ============================================================================
-MIME_TAB = "application/x-pdfstudydesk-tab"
+MIME_TAB = "application/x-lettorepdf-tab"
 SOGLIA_STACCO_PX = 28  # quanto ci si deve allontanare dalla barra per "staccare" il tab
 
 
@@ -8665,7 +8676,7 @@ class BarraTab(QTabBar):
     programma) oppure fuori da ogni finestra, per aprirlo in una nuova
     istanza."""
 
-    def __init__(self, finestra: 'PdfStudyDesk'):
+    def __init__(self, finestra: 'LettorePDF'):
         super().__init__()
         self.finestra = finestra
         self._widget_premuto = None
@@ -8732,7 +8743,7 @@ class BarraTab(QTabBar):
 
 
 class TabWidgetPDF(QTabWidget):
-    def __init__(self, finestra: 'PdfStudyDesk'):
+    def __init__(self, finestra: 'LettorePDF'):
         super().__init__()
         self.setTabBar(BarraTab(finestra))  # setTabBar e' accessibile solo da una sottoclasse
 
@@ -10204,7 +10215,7 @@ class ScaricatoreVoce(QThread):
                               (self.url_modello, self.cartella / nome)):
                 parziale = dest.with_name(dest.name + ".part")
                 parziali.append(parziale)
-                richiesta = urllib.request.Request(url, headers={"User-Agent": "PDFStudyDesk"})
+                richiesta = urllib.request.Request(url, headers={"User-Agent": "PDFstudydesk"})
                 with urllib.request.urlopen(richiesta, timeout=60) as risposta, \
                         open(parziale, "wb") as f:
                     totale = int(risposta.headers.get("Content-Length") or 0)
@@ -11354,7 +11365,7 @@ class FinestraOrganizzaPagine(QDialog):
         super().done(risultato)
 
 
-class PdfStudyDesk(QWidget):
+class LettorePDF(QWidget):
     salva_blocco = True         # all'uscita ricorda i documenti aperti («Apri blocco»)
     consente_testo = True       # lo strumento "T Testo" c'e' anche nella finestra principale
 
@@ -12234,7 +12245,7 @@ class PdfStudyDesk(QWidget):
                                json.dumps(list(blocchi)[:4], ensure_ascii=False))
 
     def mostra_help(self):
-        testo = """GUIDA RAPIDA — PDF STUDY DESK
+        testo = """GUIDA RAPIDA — PDF study desk
 Tutte le funzioni, ordinate per tipologia.
 
 ═══ 1. FILE, TAB E FINESTRE ═══
@@ -13576,7 +13587,7 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
             d = fitz.open("pdf", dati)
             try:
                 d.select(pagine)
-                fd, tmp = tempfile.mkstemp(suffix=".pdf", prefix="pdf_study_desk_stampa_")
+                fd, tmp = tempfile.mkstemp(suffix=".pdf", prefix="leggi_pdf_stampa_")
                 os.close(fd)
                 d.save(tmp, garbage=0, deflate=False)
             finally:
@@ -14897,7 +14908,7 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
                     d.embfile_del(nome)
                 d.embfile_add(
                     nome, payload, filename=nome,
-                    desc="Porzioni raccolte con PDF Study Desk",
+                    desc="Porzioni raccolte con PDF study desk",
                 )
             elif presente:
                 d.embfile_del(nome)
@@ -16391,7 +16402,7 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
 # ============================================================================
 # ANTEPRIMA DELL'ESPORTAZIONE (finestra separata, prima del salvataggio)
 # ============================================================================
-class LettoreAnteprima(PdfStudyDesk):
+class LettoreAnteprima(LettorePDF):
     """Lettore usato nell'anteprima: il PDF e' appena stato generato (nessuna
     firma da proteggere), quindi non chiede conferma per riscriverlo."""
 
@@ -16408,7 +16419,7 @@ class AnteprimaEsportazione(QWidget):
     controllare, evidenziare, e poi salvarlo con nome (con le evidenziazioni
     fatte) oppure chiuderlo senza salvare nulla."""
 
-    def __init__(self, principale: 'PdfStudyDesk', percorso_temporaneo: str):
+    def __init__(self, principale: 'LettorePDF', percorso_temporaneo: str):
         super().__init__()
         self.principale = principale
         self.temporaneo = percorso_temporaneo
@@ -16515,7 +16526,7 @@ class AnteprimaEsportazione(QWidget):
         if not self.lettore.close():
             event.ignore()
             return
-        PdfStudyDesk._elimina_file_temporaneo(self.temporaneo)
+        LettorePDF._elimina_file_temporaneo(self.temporaneo)
         event.accept()
 
 
@@ -16530,7 +16541,7 @@ class IstanzaUnica(QObject):
     def __init__(self):
         super().__init__()
         utente = os.environ.get("USERNAME") or os.environ.get("USER") or "utente"
-        self.nome = "PDFStudyDesk-" + re.sub(r"\W", "_", utente)
+        self.nome = "PDFstudydesk-" + re.sub(r"\W", "_", utente)
         self.server = None
 
     def invia(self, percorsi, pagina) -> bool:
@@ -16634,7 +16645,7 @@ def main():
             "finché la libreria non sarà installata."
         )
 
-    finestra = PdfStudyDesk()
+    finestra = LettorePDF()
     finestra._istanza_unica = unica
     unica.arrivati.connect(finestra.apri_da_altra_istanza)
 
