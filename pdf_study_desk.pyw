@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Lettore PDF study desk
+Lettore PDF Study Desk
 Visualizza file PDF con fedeltà reale (le pagine sono renderizzate come
 immagini, non ricostruite da testo estratto): niente perdita di layout,
 tabelle, colonne o formattazione rispetto all'originale.
@@ -1036,7 +1036,7 @@ def scrivi_pdf_da_html(html_completo: str, percorso: str) -> str:
 # COSTANTI E CONFIGURAZIONE
 # ============================================================================
 class Config:
-    APP_NAME = "PDF study desk"
+    APP_NAME = "PDF Study Desk"
     APP_VERSION = "3.1"
 
     # EPUB: impaginazione del libro quando viene convertito in PDF
@@ -1154,11 +1154,11 @@ class Config:
     # riconoscono dall'autore (campo "titolo") e vengono ricreate a ogni
     # salvataggio; quelle di altri programmi non vengono mai toccate.
     SCRIVI_ANNOTAZIONI_PDF = True
-    AUTORE_ANNOTAZIONI = "PDF study desk"
+    AUTORE_ANNOTAZIONI = "PDF Study Desk"
     COLORE_ANNOTAZIONI = (1.0, 0.88, 0.24)   # giallo (RGB 0-1)
     # Testo aggiunto a mano (strumento "T Testo" dell'anteprima): annotazioni di testo
     # standard, riconosciute dall'autore (diverso da quello delle evidenziazioni)
-    AUTORE_TESTO_AGGIUNTO = "PDF study desk (testo)"
+    AUTORE_TESTO_AGGIUNTO = "PDF Study Desk (testo)"
     TESTO_DIMENSIONE_PREDEFINITA = 11
     # Spostando un testo aggiunto compaiono linee guida tratteggiate quando un suo bordo, il centro
     # o la linea di base coincidono con quelli di un altro testo della pagina; il testo vi si
@@ -1244,7 +1244,7 @@ class Config:
     # navigabile da Foxit, Acrobat, ecc. (l'allegato interno resta, serve a questo
     # programma). I segnalibri gia' presenti nel PDF non vengono toccati.
     SCRIVI_SEGNALIBRI_PDF = True
-    TITOLO_SEGNALIBRI_RACCOLTA = "Raccolta evidenziazioni (PDF study desk)"
+    TITOLO_SEGNALIBRI_RACCOLTA = "Raccolta evidenziazioni (PDF Study Desk)"
     SEGNALIBRO_MAX_CARATTERI = 70
     ORDINA_SEGNALIBRI_PER_POSIZIONE = True  # False = nell'ordine della raccolta
     OPACITA_TRATTO_ANNOTAZIONI = 0.45        # solo per i tratti a pennarello
@@ -1331,7 +1331,7 @@ class Config:
         "viola":   {"nome": "Viola",     "colore": QColor(140, 70, 200)},
     }
     COLORE_SEGNALIBRO_PREDEFINITO = "azzurro"
-    TITOLO_SEGNALIBRI_UTENTE = "Segnalibri (PDF study desk)"   # gruppo nell'indice del PDF
+    TITOLO_SEGNALIBRI_UTENTE = "Segnalibri (PDF Study Desk)"   # gruppo nell'indice del PDF
 
     # Ricerca testuale in tutti i PDF aperti
     RICERCA_MAX_PAROLE = 10           # parole ammesse nella casella di ricerca
@@ -12245,7 +12245,7 @@ class LettorePDF(QWidget):
                                json.dumps(list(blocchi)[:4], ensure_ascii=False))
 
     def mostra_help(self):
-        testo = """GUIDA RAPIDA — PDF study desk
+        testo = """GUIDA RAPIDA — PDF Study Desk
 Tutte le funzioni, ordinate per tipologia.
 
 ═══ 1. FILE, TAB E FINESTRE ═══
@@ -14908,7 +14908,7 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
                     d.embfile_del(nome)
                 d.embfile_add(
                     nome, payload, filename=nome,
-                    desc="Porzioni raccolte con PDF study desk",
+                    desc="Porzioni raccolte con PDF Study Desk",
                 )
             elif presente:
                 d.embfile_del(nome)
