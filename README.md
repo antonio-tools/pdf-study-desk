@@ -39,5 +39,4 @@ Progetto personale sviluppato con l'assistenza di strumenti di intelligenza
 artificiale. Viene fornito così com'è, senza garanzie.
 
 ## Licenza
-
-Da indicare (puoi sceglierla alla creazione del repo su GitHub; PyMuPDF e PyQt5 sono GPL/AGPL, quindi GPL-3.0 o AGPL-3.0 sono le scelte più coerenti).
+Distribuito con licenza GNU GPL v3.0. Vedi il file [LICENSE](LICENSE)
