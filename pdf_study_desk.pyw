@@ -4306,12 +4306,24 @@ class CanvasPDF(QWidget):
             return 0
         return max(0, min(len(self._tops) - 1, bisect_right(self._tops, y) - 1))
 
-    def indice_pagina_corrente(self, y: int) -> int:
-        """Pagina 'corrente' per l'indicatore: la prima il cui bordo
-        inferiore sta sotto la coordinata y"""
+    def indice_pagina_corrente(self, y: int, altezza_vista: int = 0) -> int:
+        """Pagina 'corrente' per l'indicatore. Con altezza_vista > 0 e' la pagina
+        di cui e' visibile la porzione maggiore nell'intervallo [y, y + altezza_vista]
+        (cosi' l'indicatore cambia appena la pagina successiva occupa piu' spazio);
+        senza, la prima il cui bordo inferiore sta sotto la coordinata y."""
         if not self._tops:
             return 0
         i = self.indice_pagina_a_y(y)
+        if altezza_vista > 0:
+            fondo = y + altezza_vista
+            migliore, max_visibile = i, -1
+            j = i
+            while j < len(self._tops) and self._tops[j] < fondo:
+                visibile = min(fondo, self._tops[j] + self._dim[j][1]) - max(y, self._tops[j])
+                if visibile > max_visibile:
+                    migliore, max_visibile = j, visibile
+                j += 1
+            return migliore
         if y >= self._tops[i] + self._dim[i][1] and i + 1 < len(self._tops):
             i += 1
         return i
@@ -7659,7 +7671,8 @@ class VisualizzatorePDF(QWidget):
     def _pagina_corrente_stimata(self) -> int:
         if not self.canvas.pagine:
             return 0
-        return self.canvas.indice_pagina_corrente(self.scroll.verticalScrollBar().value())
+        return self.canvas.indice_pagina_corrente(self.scroll.verticalScrollBar().value(),
+                                                  self.scroll.viewport().height())
 
     def _vai_a_pagina(self, indice: int):
         if not self.canvas.pagine:
