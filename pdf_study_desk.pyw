@@ -22,6 +22,8 @@ Apre anche file .EPUB: il libro viene impaginato da PyMuPDF e convertito in un
 PDF (tenuto in una cartella di cache, rifatto solo se l'EPUB cambia); da quel
 momento si comporta come qualsiasi altro PDF (evidenziazioni, raccolta,
 segnalibri, ricerca, testo aggiunto, stampa, "Salva con nome" = esporta in PDF).
+I collegamenti dell'EPUB restano nel PDF; qualunque documento aperto si puo' anche
+esportare in EPUB (testo scorrevole, con indice e collegamenti).
 
 Apre anche documenti .ODT .DOCX .DOC (e .OTT .DOTX .RTF): vengono convertiti in PDF
 da LibreOffice (da installare; si usa "soffice --headless"), con la stessa cache e
@@ -266,6 +268,136 @@ def _sezione_configurazione() -> str:
     return "\n".join(out)
 
 
+def _scarto_destinazioni(doc) -> float:
+    """Nei documenti impaginati MuPDF indica il punto di arrivo dei collegamenti senza il
+    margine superiore della pagina: si misura lo scarto su una pagina campione"""
+    try:
+        if not doc.is_reflowable:
+            return 0.0
+        campione = fitz.open(stream=b'<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+                                    b'<p><a href="#b">A</a></p><p id="b">B</p></body></html>',
+                             filetype="xhtml")
+        try:
+            pagina = campione[0]
+            campione.layout(rect=doc[0].rect, fontsize=Config.EPUB_CORPO_PT)
+            pagina = campione[0]
+            y_link = campione.resolve_link(pagina.first_link.uri)[2]
+            y_riga = [p for p in pagina.get_text("words") if p[4] == "B"][0][1]
+            return max(0.0, y_riga - y_link)
+        finally:
+            campione.close()
+    except Exception:
+        return 0.0
+
+
+def _link_della_pagina_doc(doc, pagina, scarto=None) -> list:
+    """Collegamenti di una pagina (di un PDF o di un EPUB impaginato), letti allo stesso modo
+    con ogni versione di PyMuPDF: (rettangolo come si vede la pagina, indirizzo esterno o None,
+    (pagina, x, y) di arrivo o None)"""
+    risultato = []
+    if scarto is None:
+        scarto = _scarto_destinazioni(doc)
+    link = pagina.first_link
+    while link:
+        try:
+            r, uri = fitz.Rect(link.rect), link.uri or ""
+            if link.is_external:
+                if uri:
+                    risultato.append((r, uri, None))
+            elif uri:
+                trovato = doc.resolve_link(uri)
+                n = trovato[0]
+                if isinstance(n, (tuple, list)):       # (capitolo, pagina)
+                    n = doc.page_number_from_location(n)
+                if 0 <= n < doc.page_count:
+                    x, y = (float(v) if v == v else 0.0 for v in trovato[1:3])    # NaN -> 0
+                    risultato.append((r, None, (int(n), x, y + scarto)))
+        except Exception:
+            pass
+        link = link.next
+    return risultato
+
+
+def _ricopia_link_epub(epub, pdf, dx: float, dy: float) -> None:
+    """Mette nel PDF i collegamenti (interni, note, indirizzi web) dell'EPUB impaginato.
+    convert_to_pdf() di molte versioni di PyMuPDF li perde. dx, dy = margini aggiunti."""
+    scarto = _scarto_destinazioni(epub)
+    for i in range(min(epub.page_count, pdf.page_count)):
+        pagina = pdf[i]
+        for vecchio in pagina.get_links():
+            pagina.delete_link(vecchio)
+        for r, uri, meta in _link_della_pagina_doc(epub, epub[i], scarto):
+            r = fitz.Rect(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy)
+            if r.is_empty or r.width < 0.5:
+                continue
+            r = (r * pagina.derotation_matrix).normalize()
+            if uri is not None:
+                nuovo = {"kind": fitz.LINK_URI, "from": r, "uri": uri}
+            else:
+                nuovo = {"kind": fitz.LINK_GOTO, "from": r, "page": meta[0],
+                         "to": fitz.Point(meta[1] + dx, meta[2] + dy), "zoom": 0}
+            pagina.insert_link(nuovo)
+
+
+def _impagina_epub(doc) -> list:
+    """Impagina l'EPUB aperto in `doc`; restituisce i margini (sin., alto, destra, basso, in
+    punti) da aggiungere alla pagina del PDF"""
+    pagina_rect = fitz.paper_rect(Config.EPUB_FORMATO_PAGINA)
+    larg, alt = pagina_rect.width, pagina_rect.height
+    cm = 72.0 / 2.54
+    obiettivo = (max(0.0, float(Config.EPUB_MARGINE_LATI_CM)) * cm,    # sinistra
+                 max(0.0, float(Config.EPUB_MARGINE_ALTO_CM)) * cm,    # alto
+                 max(0.0, float(Config.EPUB_MARGINE_LATI_CM)) * cm,    # destra
+                 max(0.0, float(Config.EPUB_MARGINE_BASSO_CM)) * cm)   # basso
+    # 1) impaginazione di prova su tutta la pagina: misura i margini che l'EPUB ha gia'
+    doc.layout(rect=fitz.Rect(0, 0, larg, alt), fontsize=Config.EPUB_CORPO_PT)
+    esistenti = _misura_margini_epub(doc, larg, alt)
+    # 2) si aggiunge solo cio' che manca per arrivare ai margini voluti
+    manca = [min(max(0.0, o - e), (larg if i % 2 == 0 else alt) / 4)
+             for i, (o, e) in enumerate(zip(obiettivo, esistenti))]
+    # 3) il testo si impagina in una pagina piu' piccola
+    doc.layout(rect=fitz.Rect(0, 0, larg - manca[0] - manca[2], alt - manca[1] - manca[3]),
+               fontsize=Config.EPUB_CORPO_PT)
+    return manca
+
+
+def _ripara_link_in_cache(sorgente: Path, destinazione: Path) -> None:
+    """PDF convertiti da una versione precedente, senza collegamenti: li aggiunge conservando
+    evidenziazioni, segnalibri e testo aggiunto gia' salvati nel file"""
+    segno = destinazione.parent / "link.ok"
+    if segno.exists():
+        return
+    epub = pdf = None
+    temporaneo = str(destinazione) + ".tmp"
+    try:
+        pdf = fitz.open(str(destinazione))
+        if not any(p.first_link for p in pdf):
+            epub = fitz.open(str(sorgente))
+            manca = _impagina_epub(epub)
+            if epub.page_count == pdf.page_count and any(p.first_link for p in epub):
+                _ricopia_link_epub(epub, pdf, manca[0], manca[1])
+                # il file viene riscritto: "base" (per tornare all'originale troncando le
+                # aggiunte) non vale piu'
+                nome = Config.NOME_ALLEGATO_RACCOLTA
+                if nome in pdf.embfile_names():
+                    contenuto = json.loads(pdf.embfile_get(nome).decode("utf-8"))
+                    if contenuto.pop("base", None) is not None:
+                        pdf.embfile_upd(nome, json.dumps(contenuto, ensure_ascii=False).encode("utf-8"))
+                pdf.save(temporaneo, garbage=0, deflate=True)
+                pdf.close()
+                pdf = None
+                os.replace(temporaneo, destinazione)
+        segno.write_text("1", encoding="utf-8")
+    except Exception:
+        traceback.print_exc()         # si apre comunque il PDF gia' in cache
+    finally:
+        for d in (epub, pdf):
+            if d is not None:
+                d.close()
+        if os.path.exists(temporaneo):
+            os.remove(temporaneo)
+
+
 class ConversioneEpubFallita(Exception):
     pass
 
@@ -289,6 +421,7 @@ def converti_epub_in_pdf(percorso_epub: str) -> str:
         firma.encode("utf-8")).hexdigest()[:16]
     destinazione = cartella / (sorgente.stem + ".pdf")
     if destinazione.exists():
+        _ripara_link_in_cache(sorgente, destinazione)
         return str(destinazione)
     doc = None
     try:
@@ -296,29 +429,14 @@ def converti_epub_in_pdf(percorso_epub: str) -> str:
         doc = fitz.open(str(sorgente))
         if not doc.is_reflowable:
             raise ConversioneEpubFallita("il file non e' un EPUB impaginabile")
-        pagina_rect = fitz.paper_rect(Config.EPUB_FORMATO_PAGINA)
-        larg, alt = pagina_rect.width, pagina_rect.height
-        cm = 72.0 / 2.54
-        obiettivo = (max(0.0, float(Config.EPUB_MARGINE_LATI_CM)) * cm,    # sinistra
-                     max(0.0, float(Config.EPUB_MARGINE_ALTO_CM)) * cm,    # alto
-                     max(0.0, float(Config.EPUB_MARGINE_LATI_CM)) * cm,    # destra
-                     max(0.0, float(Config.EPUB_MARGINE_BASSO_CM)) * cm)   # basso
-        # 1) impaginazione di prova su tutta la pagina: misura i margini che l'EPUB ha gia'
-        doc.layout(rect=fitz.Rect(0, 0, larg, alt), fontsize=Config.EPUB_CORPO_PT)
-        esistenti = _misura_margini_epub(doc, larg, alt)
-        # 2) si aggiunge solo cio' che manca per arrivare ai margini voluti
-        manca = [min(max(0.0, o - e), (larg if i % 2 == 0 else alt) / 4)
-                 for i, (o, e) in enumerate(zip(obiettivo, esistenti))]
-        # 3) il testo si impagina in una pagina piu' piccola, poi la pagina del PDF viene
-        # riallargata della stessa misura (formato finale invariato, collegamenti al loro posto)
-        doc.layout(rect=fitz.Rect(0, 0, larg - manca[0] - manca[2], alt - manca[1] - manca[3]),
-                   fontsize=Config.EPUB_CORPO_PT)
+        manca = _impagina_epub(doc)    # la pagina del PDF viene poi riallargata della stessa misura
         pdf = fitz.open("pdf", doc.convert_to_pdf())
         if any(m > 0.01 for m in manca):
             for pagina_pdf in pdf:
                 mb = pagina_pdf.mediabox
                 pagina_pdf.set_mediabox(fitz.Rect(mb.x0 - manca[0], mb.y0 - manca[3],
                                                   mb.x1 + manca[2], mb.y1 + manca[1]))  # y del mediabox: verso del PDF
+        _ricopia_link_epub(doc, pdf, manca[0], manca[1])
         try:
             toc = doc.get_toc()           # l'indice (capitoli) dell'EPUB diventa quello del PDF
             if toc:
@@ -329,6 +447,7 @@ def converti_epub_in_pdf(percorso_epub: str) -> str:
         pdf.save(temporaneo, garbage=3, deflate=True)
         pdf.close()
         os.replace(temporaneo, destinazione)
+        (cartella / "link.ok").write_text("1", encoding="utf-8")
         return str(destinazione)
     except ConversioneEpubFallita:
         raise
@@ -337,6 +456,371 @@ def converti_epub_in_pdf(percorso_epub: str) -> str:
     finally:
         if doc is not None:
             doc.close()
+
+
+# ============================================================================
+# ESPORTAZIONE IN EPUB (testo scorrevole, con indice e collegamenti)
+# ============================================================================
+_XML_VIETATI = re.compile("[^\t\n\r\x20-퟿-�\U00010000-\U0010ffff]")
+
+
+def _xml(testo: str) -> str:
+    return html_lib.escape(_XML_VIETATI.sub("", testo), quote=True)
+
+
+def _paragrafi_pagina(pagina, link: list, usati: set) -> list:
+    """Elementi della pagina in ordine di lettura. Un paragrafo e' un dizionario con le righe
+    (ciascuna: y e tratti [testo, stile, indice del link]); un'immagine ha i suoi byte.
+    `link` ha i rettangoli nelle coordinate del testo (pagina non ruotata)."""
+    def link_in(x, y):
+        for k, l in enumerate(link):
+            if l[0].x0 - 0.3 <= x <= l[0].x1 + 0.3 and l[0].y0 - 0.3 <= y <= l[0].y1 + 0.3:
+                usati.add(k)
+                return k
+        return None
+
+    bandiere = fitz.TEXT_PRESERVE_IMAGES | fitz.TEXT_MEDIABOX_CLIP
+    elementi = []
+    for blocco in pagina.get_text("rawdict", flags=bandiere)["blocks"]:
+        x0, y0, x1, y1 = blocco["bbox"]
+        if blocco["type"] == 1:
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                continue
+            dati, est = blocco.get("image"), (blocco.get("ext") or "").lower()
+            try:
+                if est not in ("png", "jpg", "jpeg", "gif"):
+                    pm = fitz.Pixmap(dati)
+                    if pm.colorspace is None or pm.colorspace.n > 3:
+                        pm = fitz.Pixmap(fitz.csRGB, pm)
+                    dati, est = pm.tobytes("png"), "png"
+            except Exception:
+                continue
+            elementi.append({"immagine": dati, "est": "jpg" if est == "jpeg" else est,
+                             "y": y0, "link": link_in((x0 + x1) / 2, (y0 + y1) / 2),
+                             "larghezza": min(100, round(100 * (x1 - x0) / pagina.rect.width * 1.4))})
+            continue
+        corrente, prima = None, None
+        for riga in blocco["lines"]:
+            tratti, corpo = [], 0.0
+            for sp in riga["spans"]:
+                nome = sp.get("font", "").lower()
+                bandiera = sp.get("flags", 0)
+                stile = (("b" if bandiera & 16 or "bold" in nome else "")
+                         + ("i" if bandiera & 2 or "italic" in nome or "oblique" in nome else "")
+                         + ("s" if bandiera & 1 else ""))
+                for ch in sp.get("chars", []):
+                    cx0, cy0, cx1, cy1 = ch["bbox"]
+                    k = link_in((cx0 + cx1) / 2, (cy0 + cy1) / 2)
+                    if tratti and tratti[-1][1:] == [stile, k]:
+                        tratti[-1][0] += ch["c"]
+                    else:
+                        tratti.append([ch["c"], stile, k])
+                if sp.get("chars"):
+                    corpo = max(corpo, sp.get("size", 0.0))
+            testo = "".join(t[0] for t in tratti).strip()
+            if not testo:
+                continue
+            rx0, ry0, rx1, ry1 = riga["bbox"]
+            # numero di pagina isolato in testa o in calce: non fa parte del testo
+            margine = ry1 < pagina.rect.height * 0.09 or ry0 > pagina.rect.height * 0.91
+            if (margine and all(t[2] is None for t in tratti)
+                    and re.fullmatch(r"(pag\.?\s*)?[-–—]?\s*\d{1,4}(\s*(di|/)\s*\d{1,4})?\s*[-–—]?",
+                                     testo, re.I)):
+                continue
+            nuovo = corrente is None or (
+                # riga precedente chiusa e corta, rientro, o salto/cambio di corpo
+                (prima["x1"] < x1 - (x1 - x0) * 0.12 and prima["testo"][-1] in ".:;!?»”\")")
+                or (rx0 - x0 > corpo * 0.9 and prima["x0"] - x0 < corpo * 0.5)
+                or ry0 - prima["y1"] > corpo * 0.8 or abs(corpo - prima["corpo"]) > 1.2)
+            if nuovo:
+                corrente = {"righe": [], "corpo": corpo, "y": ry0}
+                elementi.append(corrente)
+            corrente["righe"].append({"y0": ry0, "y1": ry1, "tratti": tratti})
+            prima = {"x0": rx0, "x1": rx1, "y1": ry1, "corpo": corpo, "testo": testo}
+    return elementi
+
+
+def esporta_pdf_in_epub(doc, destinazione: str, titolo: str) -> dict:
+    """Scrive `doc` come EPUB 3. I collegamenti interni diventano rimandi alla riga di arrivo,
+    quelli esterni restano indirizzi. Restituisce i conteggi per l'utente."""
+    import zipfile
+    if getattr(doc, "needs_pass", False):
+        raise ValueError("il documento è protetto da password")
+    n = doc.page_count
+    elenco_link, pagine, usati_per_pagina = [], [], []
+    senza_testo = 0
+    for i in range(n):
+        pagina = doc[i]
+        link = [((r * pagina.derotation_matrix).normalize(), uri, meta)
+                for r, uri, meta in _link_della_pagina_doc(doc, pagina)]
+        usati = set()
+        # il testo scritto con «T Testo» si aggiunge a parte: qui lo si nasconde, se no
+        # verrebbe letto anche insieme al testo della pagina (doppione)
+        aggiunti = [(a, a.flags) for a in annotazioni_testo_aggiunto(pagina)]
+        for a, flags in aggiunti:
+            a.set_flags(flags | fitz.PDF_ANNOT_IS_HIDDEN)
+        try:
+            elementi = _paragrafi_pagina(pagina, link, usati)
+        finally:
+            for a, flags in aggiunti:
+                a.set_flags(flags)
+        if not any("righe" in e for e in elementi):
+            senza_testo += 1
+            if not elementi:          # solo disegni vettoriali o scansione non riconosciuta
+                if pagina.get_drawings() or pagina.get_images():
+                    elementi = [{"immagine": pagina.get_pixmap(dpi=110).tobytes("png"),
+                                 "est": "png", "y": 0.0, "link": None, "larghezza": 100}]
+        for a in annotazioni_testo_aggiunto(pagina):      # testo scritto con «T Testo»
+            testo = a.info.get("content", "")
+            if testo.strip():
+                elementi.append({"righe": [{"y0": a.rect.y0 + j, "y1": a.rect.y0 + j + 1,
+                                            "tratti": [[t, "", None]]}
+                                           for j, t in enumerate(testo.split("\n"))],
+                                 "corpo": 0.0, "y": a.rect.y0, "aggiunto": True})
+                k = next((j for j, e in enumerate(elementi[:-1]) if e["y"] > a.rect.y0), None)
+                if k is not None:
+                    elementi.insert(k, elementi.pop())
+        pagine.append(elementi)
+        elenco_link.append(link)
+        usati_per_pagina.append(usati)
+
+    # Collegamenti su zone senza testo ne' immagini: restano come voce a se'
+    for i, link in enumerate(elenco_link):
+        for k, (r, uri, meta) in enumerate(link):
+            if k not in usati_per_pagina[i] and r.width >= 0.5:
+                testo = uri or f"Vai a pagina {meta[0] + 1}"
+                pagine[i].append({"righe": [{"y0": r.y0, "y1": r.y1, "tratti": [[testo, "", k]]}],
+                                  "corpo": 0.0, "y": r.y0})
+
+    # Punti di arrivo (collegamenti e indice)
+    ancore = {}                      # pagina -> {y: id}
+
+    def ancora(p, y):
+        return ancore.setdefault(p, {}).setdefault(round(y, 1), f"a{p + 1}_{len(ancore.get(p, {}))}")
+
+    href_link = {}
+    for i, link in enumerate(elenco_link):
+        for k, (r, uri, meta) in enumerate(link):
+            href_link[(i, k)] = uri if uri is not None else (meta[0], ancora(meta[0], meta[2]))
+    indice = []
+    for voce in doc.get_toc(simple=False):
+        livello, nome, num = voce[0], voce[1], voce[2] - 1
+        if 0 <= num < n:
+            punto = voce[3].get("to") if len(voce) > 3 else None
+            indice.append((livello, nome, num, ancora(num, punto.y if punto else 0.0)))
+
+    # Un file per capitolo (voci di primo livello); altrimenti ogni 20 pagine
+    inizi = sorted({0} | {v[2] for v in indice if v[0] == 1})
+    if len(inizi) < 2:
+        inizi = list(range(0, n, 20))
+    file_di_pagina = {}
+    for i in range(n):
+        file_di_pagina[i] = f"c{bisect_right(inizi, i):04d}.xhtml"
+
+    corpi = sorted(e["corpo"] for pg in pagine for e in pg if "righe" in e and e["corpo"]
+                   for r in e["righe"])
+    corpo_base = corpi[len(corpi) // 2] if corpi else 12.0
+
+    # Unisce i paragrafi spezzati dal cambio di pagina o di blocco
+    sequenza, precedente = [], None
+    for i, elementi in enumerate(pagine):
+        # ancore: alla prima riga che finisce sotto il punto di arrivo
+        righe = [r for e in elementi for r in (e.get("righe") or [e])]
+        for y, nome in sorted(ancore.get(i, {}).items()):
+            sotto = [r for r in righe if r.get("y1", r.get("y", 0) + 1) > y + 1]
+            scelta = min(sotto, key=lambda r: r.get("y1", r.get("y", 0))) if sotto else (
+                righe[-1] if righe else None)
+            if scelta is None:           # pagina vuota
+                scelta = {"y": y, "vuoto": True}
+                elementi.append(scelta)
+                righe.append(scelta)
+            scelta.setdefault("ancore", []).append(nome)
+        for e in elementi:
+            if "righe" in e:
+                for r in e["righe"]:
+                    r["tratti"] = [[t, st, None if k is None else (i, k)] for t, st, k in r["tratti"]]
+            elif e.get("link") is not None:
+                e["link"] = (i, e["link"])
+            e["file"] = file_di_pagina[i]
+            if (precedente is not None and "righe" in e and not e.get("aggiunto")
+                    and e["file"] == precedente["file"] and abs(e["corpo"] - precedente["corpo"]) < 0.6):
+                fine = "".join(t[0] for t in precedente["righe"][-1]["tratti"]).rstrip()
+                inizio = "".join(t[0] for t in e["righe"][0]["tratti"]).lstrip()
+                if fine and inizio and fine[-1] not in ".:;!?»”\")" and inizio[0].islower():
+                    precedente["righe"].extend(e["righe"])
+                    continue
+            sequenza.append(e)
+            precedente = e if "righe" in e and not e.get("aggiunto") else None
+
+    dove = {nome: e["file"] for e in sequenza for r in (e.get("righe") or [e])
+            for nome in r.get("ancore", [])}
+    conta = {"link": 0, "persi": 0}
+
+    def apri_link(chiave, file_corrente):
+        meta = href_link.get(chiave)
+        if isinstance(meta, str):
+            conta["link"] += 1
+            return f'<a href="{_xml(meta)}">'
+        if meta and meta[1] in dove:
+            conta["link"] += 1
+            f = "" if dove[meta[1]] == file_corrente else dove[meta[1]]
+            return f'<a href="{f}#{meta[1]}">'
+        conta["persi"] += 1
+        return ""
+
+    def segni(el):
+        return "".join(f'<span id="{a}"></span>' for a in el.get("ancore", []))
+
+    capitoli, immagini = {}, {}
+    for e in sequenza:
+        nome_file = e["file"]
+        uscita = capitoli.setdefault(nome_file, [])
+        if "immagine" in e:
+            chiave = hashlib.sha1(e["immagine"]).hexdigest()[:12]
+            img = f"img_{chiave}.{e['est']}"
+            immagini[img] = e["immagine"]
+            tag = f'<img src="{img}" alt="" style="width:{e["larghezza"]}%"/>'
+            if e["link"] is not None:
+                a = apri_link(e["link"], nome_file)
+                tag = a + tag + ("</a>" if a else "")
+            uscita.append(f'<div class="fig">{segni(e)}{tag}</div>')
+            continue
+        if e.get("vuoto"):
+            uscita.append(f"<div>{segni(e)}</div>")
+            continue
+        tratti = []                                  # [testo, stile, link, ancore]
+        for j, riga in enumerate(e["righe"]):
+            nuovi = [list(t) for t in riga["tratti"]]
+            if j and tratti:
+                ultimo = tratti[-1][0].rstrip()
+                primo = nuovi[0][0].lstrip()
+                if (len(ultimo) > 2 and ultimo[-1] in "-­" and ultimo[-2].isalpha()
+                        and primo[:1].islower()):
+                    tratti[-1][0] = ultimo[:-1]      # parola spezzata a fine riga
+                elif e.get("aggiunto"):
+                    tratti.append(["\n", "", None, []])
+                else:
+                    tratti[-1][0] = ultimo
+                    stesso = tratti[-1][2] if tratti[-1][2] == nuovi[0][2] else None
+                    if stesso is None and tratti[-1][2] is not None and nuovi[0][2] is not None:
+                        if href_link.get(tratti[-1][2]) == href_link.get(nuovi[0][2]):
+                            nuovi[0][2] = stesso = tratti[-1][2]   # stesso link su due righe
+                    tratti.append([" ", "", stesso, []])
+            for k, t in enumerate(nuovi):
+                tratti.append(t + [riga.get("ancore", []) if k == 0 else []])
+        parti, aperto = [], None
+        chiudi = False
+        for testo, stile, link, segnaposti in tratti:
+            if link != aperto or segnaposti:
+                if chiudi:
+                    parti.append("</a>")
+                parti.extend(f'<span id="{a}"></span>' for a in segnaposti)
+                chiudi = False
+                if link is not None:
+                    a = apri_link(link, nome_file)
+                    if a:
+                        parti.append(a)
+                        chiudi = True
+                        if link == aperto:       # riaperto dopo un'ancora: e' sempre lo stesso
+                            conta["link"] -= 1
+                aperto = link
+            h = _xml(testo).replace("\n", "<br/>")
+            for segno, tag in (("s", "sup"), ("i", "em"), ("b", "strong")):
+                if segno in stile and h.strip():
+                    h = f"<{tag}>{h}</{tag}>"
+            parti.append(h)
+        if chiudi:
+            parti.append("</a>")
+        lunghezza = sum(len(t[0]) for t in tratti)
+        tag = "h2" if e["corpo"] >= corpo_base * 1.15 and lunghezza < 200 else "p"
+        uscita.append(f"<{tag}>{''.join(parti).strip()}</{tag}>")
+
+    nomi = sorted(capitoli) or ["c0001.xhtml"]
+
+    def xhtml(corpo, nome):
+        return ('<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n'
+                '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" '
+                f'lang="it" xml:lang="it"><head><title>{_xml(nome)}</title>'
+                '<link rel="stylesheet" type="text/css" href="stile.css"/></head>'
+                f'<body>\n{corpo}\n</body></html>')
+
+    voci = [(liv, nome, f"{dove[a]}#{a}") for liv, nome, _, a in indice if a in dove]
+    if not voci:
+        voci = [(1, titolo if len(nomi) == 1 else f"Parte {j + 1}", f) for j, f in enumerate(nomi)]
+    albero, pila = [], []
+    for liv, nome, href in voci:
+        nodo = (nome, href, [])
+        while pila and pila[-1][0] >= liv:
+            pila.pop()
+        (pila[-1][1][2] if pila else albero).append(nodo)
+        pila.append((liv, nodo))
+
+    def lista(nodi):
+        return "<ol>" + "".join(f'<li><a href="{h}">{_xml(t)}</a>{lista(f) if f else ""}</li>'
+                                for t, h, f in nodi) + "</ol>"
+
+    conteggio = [0]
+
+    def punti(nodi):
+        out = ""
+        for t, h, f in nodi:
+            conteggio[0] += 1
+            out += (f'<navPoint id="n{conteggio[0]}" playOrder="{conteggio[0]}"><navLabel><text>'
+                    f'{_xml(t)}</text></navLabel><content src="{h}"/>{punti(f)}</navPoint>')
+        return out
+
+    uid = "urn:uuid:" + str(uuid.uuid4())
+    tipi = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif"}
+    manifesto = "".join(f'<item id="x{j}" href="{f}" media-type="application/xhtml+xml"/>'
+                        for j, f in enumerate(nomi))
+    manifesto += "".join(f'<item id="i{j}" href="{f}" media-type="{tipi[f.rsplit(".", 1)[1]]}"/>'
+                         for j, f in enumerate(sorted(immagini)))
+    autore = (doc.metadata or {}).get("author") or ""
+    opf = ('<?xml version="1.0" encoding="utf-8"?>\n'
+           '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">'
+           '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+           f'<dc:identifier id="uid">{uid}</dc:identifier><dc:title>{_xml(titolo)}</dc:title>'
+           + (f'<dc:creator>{_xml(autore)}</dc:creator>' if autore else '')
+           + '<dc:language>it</dc:language>'
+           f'<meta property="dcterms:modified">{time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}</meta>'
+           '</metadata><manifest>'
+           '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+           '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+           '<item id="css" href="stile.css" media-type="text/css"/>'
+           f'{manifesto}</manifest><spine toc="ncx">'
+           + "".join(f'<itemref idref="x{j}"/>' for j in range(len(nomi)))
+           + '</spine></package>')
+    ncx = ('<?xml version="1.0" encoding="utf-8"?>\n'
+           '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head>'
+           f'<meta name="dtb:uid" content="{uid}"/></head><docTitle><text>{_xml(titolo)}</text>'
+           f'</docTitle><navMap>{punti(albero)}</navMap></ncx>')
+
+    temporaneo = destinazione + ".tmp"
+    try:
+        with zipfile.ZipFile(temporaneo, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+            z.writestr("META-INF/container.xml",
+                       '<?xml version="1.0"?><container version="1.0" '
+                       'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
+                       '<rootfile full-path="OEBPS/content.opf" '
+                       'media-type="application/oebps-package+xml"/></rootfiles></container>')
+            z.writestr("OEBPS/content.opf", opf)
+            z.writestr("OEBPS/toc.ncx", ncx)
+            z.writestr("OEBPS/nav.xhtml", xhtml(
+                f'<nav epub:type="toc"><h1>Indice</h1>{lista(albero)}</nav>', "Indice"))
+            z.writestr("OEBPS/stile.css",
+                       "p{margin:0 0 .6em;text-align:justify} h2{font-size:1.25em} "
+                       ".fig{text-align:center;margin:.6em 0} img{max-width:100%}")
+            for nome in nomi:
+                z.writestr("OEBPS/" + nome, xhtml("\n".join(capitoli.get(nome, [])), titolo))
+            for nome, dati in immagini.items():
+                z.writestr("OEBPS/" + nome, dati)
+        os.replace(temporaneo, destinazione)
+    finally:
+        if os.path.exists(temporaneo):
+            os.remove(temporaneo)
+    conta["senza_testo"] = senza_testo
+    return conta
 
 
 class ConversioneDocumentoFallita(Exception):
@@ -11504,6 +11988,14 @@ class LettorePDF(QWidget):
         self.btn_salva.clicked.connect(self.salva_con_nome_corrente)
         barra.addWidget(self.btn_salva)
 
+        self.btn_epub = QPushButton("📘 Esporta in EPUB…")
+        self.btn_epub.setToolTip(
+            "Converte il documento in un EPUB con testo a scorrimento, conservando indice e "
+            "collegamenti (Ctrl+Maiusc+E). Gli omissis in sospeso vengono applicati.")
+        self.btn_epub.setEnabled(False)
+        self.btn_epub.clicked.connect(self.esporta_epub_corrente)
+        barra.addWidget(self.btn_epub)
+
         self.btn_scarta = QPushButton("↩ Scarta modifiche")
         self.btn_scarta.setToolTip(
             "Annulla le modifiche non salvate di questo PDF e ripristina le "
@@ -11666,6 +12158,7 @@ class LettorePDF(QWidget):
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.salva_pdf_corrente)
         QShortcut(QKeySequence("Ctrl+Shift+S"), self, activated=self.salva_con_nome_corrente)
         QShortcut(QKeySequence("Ctrl+P"), self, activated=self.stampa_corrente)
+        QShortcut(QKeySequence("Ctrl+Shift+E"), self, activated=self.esporta_epub_corrente)
         QShortcut(QKeySequence("Ctrl+Z"), self, activated=lambda: self._annulla_corrente(False))
         QShortcut(QKeySequence("Ctrl+Y"), self, activated=lambda: self._annulla_corrente(True))
         QShortcut(QKeySequence("Ctrl+Shift+Z"), self, activated=lambda: self._annulla_corrente(True))
@@ -12272,6 +12765,7 @@ Tutte le funzioni, ordinate per tipologia.
 • «💾 Salva con nome…» (Ctrl+Maiusc+S) e Ctrl+S (nel file corrente) salvano le modifiche;
   «↩ Scarta modifiche» annulla quelle non salvate; «🖨 Stampa» (Ctrl+P) stampa con
   evidenziazioni e testo aggiunto, anche non salvati, a scelta di pagine.
+• «📘 Esporta in EPUB…» (Ctrl+Maiusc+E): crea un EPUB a testo scorrevole.
 • «❔ Help» apre questa guida.
 
 ═══ 2. CONVERSIONE DI EPUB E DOCUMENTI DI TESTO ═══
@@ -12281,6 +12775,12 @@ Tutte le funzioni, ordinate per tipologia.
 • L'indice dell'EPUB diventa l'indice (segnalibri di capitolo) del PDF. Il PDF convertito
   viene conservato: evidenziazioni e segnalibri si ritrovano a ogni apertura.
 • I documenti di testo (DOC, DOCX, ODT…) vengono convertiti in PDF con LibreOffice.
+• I collegamenti dell'EPUB (indice, note, rimandi, indirizzi web) restano nel PDF, anche
+  in quello salvato con «Salva con nome…».
+• «📘 Esporta in EPUB…»: dal PDF a un EPUB con testo a scorrimento, con indice, immagini,
+  testo aggiunto e collegamenti. L'impaginazione originale non si conserva: tabelle e
+  colonne diventano paragrafi. Le evidenziazioni non vengono esportate; gli omissis in
+  sospeso sono applicati.
 
 ═══ 3. LETTURA E NAVIGAZIONE ═══
 • Rotella e barre di scorrimento; «⏮ Inizio pagina», «◀ Pagina», «Pagina ▶»,
@@ -12391,7 +12891,7 @@ Tutte le funzioni, ordinate per tipologia.
 Ctrl+O apri · Ctrl+S salva · Ctrl+Maiusc+S salva con nome · Ctrl+P stampa · Ctrl+W
 chiudi tab · Ctrl+Tab cambia tab · Ctrl+F cerca · Ctrl+G guida di lettura · F11 schermo
 intero · Alt+←/→ indietro/avanti · Ctrl+Z / Ctrl+Y annulla/ripristina · Ctrl+Maiusc+L /
-Ctrl+Maiusc+K leggi/ferma · Ctrl+Maiusc+O pagine · F2 modifica segnalibro · Ctrl+B/I/U
+Ctrl+Maiusc+K leggi/ferma · Ctrl+Maiusc+E esporta EPUB · Ctrl+Maiusc+O pagine · F2 modifica segnalibro · Ctrl+B/I/U
 nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
 """
         testo = testo.rstrip("\n") + "\n\n" + _sezione_configurazione() + "\n"
@@ -13545,6 +14045,7 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
         v = self.visualizzatore_corrente()
         modificato = v is not None and self._ha_modifiche(v.percorso_corrente)
         self.btn_salva.setEnabled(v is not None and bool(v.percorso_corrente))
+        self.btn_epub.setEnabled(v is not None and bool(v.percorso_corrente))
         self.btn_scarta.setEnabled(modificato)
         self.btn_stampa.setEnabled(v is not None and v.documento is not None)
         self.btn_organizza.setEnabled(v is not None and v.documento is not None
@@ -14360,6 +14861,49 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
                 da_salvare.add(f.percorso_documento)
         if da_salvare:
             self._richiedi_salvataggio(da_salvare)
+
+    def esporta_epub_corrente(self):
+        """Esporta in EPUB il documento del tab corrente, cosi' come si trova in memoria"""
+        self._conferma_editor_testo()
+        v = self.visualizzatore_corrente()
+        if v is None or v.documento is None or not v.percorso_corrente:
+            return
+        nome = v.nome_visualizzato or Path(v.percorso_corrente).name
+        cartella = Path(v.percorso_originale or v.percorso_corrente).parent
+        suggerito = cartella / (Path(nome).stem + ".epub")
+        if nome.lower().endswith(".epub"):        # mai proporre di sovrascrivere il libro di partenza
+            suggerito = cartella / (Path(nome).stem + "-esportato.epub")
+        dest, _ = QFileDialog.getSaveFileName(self, "Esporta in EPUB", str(suggerito),
+                                              "File EPUB (*.epub)")
+        if not dest:
+            return
+        if not dest.lower().endswith(".epub"):
+            dest += ".epub"
+        omissis = {i: r for i, r in (getattr(v, "omissis", None) or {}).items() if r}
+        copia = None
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            if omissis:     # il testo coperto non deve ricomparire nell'EPUB
+                copia = crea_copia_con_omissis(v.documento, omissis, True)[0]
+            esito = esporta_pdf_in_epub(copia or v.documento, dest, Path(nome).stem)
+        except Exception as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Esporta in EPUB", f"Impossibile creare l'EPUB:\n\n{e}")
+            return
+        finally:
+            if copia is not None:
+                copia.close()
+        QApplication.restoreOverrideCursor()
+        testo = (f"EPUB salvato: {Path(dest).name}\n"
+                 f"Collegamenti conservati: {esito['link']}")
+        if esito["persi"]:
+            testo += f"\nCollegamenti senza una destinazione utilizzabile: {esito['persi']}"
+        if omissis:
+            testo += "\nOmissis applicati: il testo coperto non è nell'EPUB."
+        if esito["senza_testo"]:
+            testo += (f"\n\n{esito['senza_testo']} pagine senza testo (scansioni): nell'EPUB sono "
+                      "immagini. Per avere il testo passa prima il PDF all'OCR.")
+        QMessageBox.information(self, "Esporta in EPUB", testo)
 
     def salva_con_nome_corrente(self):
         """Salva il PDF del tab corrente (con le modifiche non ancora salvate) in un
