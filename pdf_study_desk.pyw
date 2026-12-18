@@ -16498,9 +16498,96 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
                         if f.sottolineatura
                         else "🧽 Evidenziazione eliminata")
 
+    @staticmethod
+    def _componente_contigua(n: int, indice: int, toccano) -> list:
+        """Indici delle parti collegate a 'indice' da una catena di parti che si toccano
+        (toccano(i, j) -> bool): l'evidenziazione contigua e senza interruzioni"""
+        trovati, da_vedere = {indice}, [indice]
+        while da_vedere:
+            i = da_vedere.pop()
+            for j in range(n):
+                if j not in trovati and toccano(i, j):
+                    trovati.add(j)
+                    da_vedere.append(j)
+        return sorted(trovati)
+
+    def _parti_evidenziazione_pagina(self, f: Frammento, parole: list) -> list:
+        """Tutte le parti (rettangoli e tratti) delle evidenziazioni della pagina di 'f',
+        di qualunque voce: dizionari con voce, tipo ('r'/'t'), indice, riquadro in
+        coordinate PDF e parole coperte."""
+        parti = []
+        for g in self.frammenti_raccolta:
+            if (g.pagina != f.pagina or g.percorso_documento != f.percorso_documento
+                    or g.sottolineatura or g.forma or g.freccia or g.segnalibro
+                    or g.collegamento):
+                continue
+            for k, r in enumerate(g.rettangoli_testo()):
+                parti.append({"f": g, "t": "r", "i": k, "box": fitz.Rect(r),
+                              "w": _indici_parole(parole, [r])})
+            if g.tratto:
+                mezzo = (g.spessore or Config.SPESSORE_EVIDENZIATORE_PT) / 2
+                for k, t in enumerate(g.tutti_tratti()):
+                    xs, ys = [x for x, _ in t], [y for _, y in t]
+                    parti.append({"f": g, "t": "t", "i": k,
+                                  "box": fitz.Rect(min(xs) - mezzo, min(ys) - mezzo,
+                                                   max(xs) + mezzo, max(ys) + mezzo),
+                                  "w": _indici_parole_sotto_tratti(
+                                      parole, [t], g.spessore or Config.SPESSORE_EVIDENZIATORE_PT)})
+        return parti
+
+    def _rimuovi_parti_voce(self, g: Frammento, v: 'VisualizzatorePDF',
+                            via_t: set, via_r: set) -> None:
+        """Toglie da una voce i tratti e i rettangoli indicati (indici); se non resta
+        nulla la voce sparisce, altrimenti il testo si ricalcola su cio' che resta."""
+        aveva_testo = bool(g.testo)
+        if g.tratto:
+            tratti, cols = g.tutti_tratti(), g.colori_tratti()
+            rect_cols = g.colori_rettangoli()
+            rect = list(g.rect_sel)
+            tratti_n = [t for i, t in enumerate(tratti) if i not in via_t]
+            cols_n = [c for i, c in enumerate(cols) if i not in via_t]
+            rect_n = [r for i, r in enumerate(rect) if i not in via_r]
+            rcols_n = [c for i, c in enumerate(rect_cols) if i not in via_r]
+            if tratti_n:
+                g.tratto, g.tratti_extra, g.col_tratti = tratti_n[0], tratti_n[1:], cols_n
+                g.rect_sel, g.col_sel = rect_n, rcols_n
+                g.aggiorna_bbox()
+            elif rect_n:          # restano solo selezioni rettangolari
+                g.tratto, g.tratti_extra, g.col_tratti, g.spessore = None, [], [], None
+                g.rect_sel, g.col_sel = [], []
+                g.rect_pdf, g.rect_extra, g.col_rect = rect_n[0], rect_n[1:], rcols_n
+            else:
+                self.elimina_frammento(g)
+                return
+        else:
+            rects, cols = g.rettangoli(), g.colori_rettangoli()
+            rects_n = [r for i, r in enumerate(rects) if i not in via_r]
+            cols_n = [c for i, c in enumerate(cols) if i not in via_r]
+            if not rects_n:
+                self.elimina_frammento(g)
+                return
+            g.rect_pdf, g.rect_extra, g.col_rect = rects_n[0], rects_n[1:], cols_n
+        if aveva_testo:
+            try:
+                pag = v.documento[g.pagina]
+                indici = _indici_frammento(pag.get_text("words"), g)
+                if indici:
+                    g.html, g.testo = estrai_frammento_strutturato(pag, None, indici=indici)
+                else:
+                    uri = crea_data_uri_regione(pag, g.rect_pdf, 2)
+                    g.html = ('<div style="text-align:center;">'
+                              f'<img src="{uri}" style="max-width:100%; height:auto;" /></div>')
+                    g.testo = ""
+            except Exception:
+                pass
+        g.__dict__.pop('_geo_segn', None)
+        self._richiedi_salvataggio({g.percorso_documento})
+
     def elimina_parte_frammento(self, f: Frammento, v: 'VisualizzatorePDF', pos: QPoint):
-        """Elimina solo la parte di evidenziazione sotto 'pos' (coordinate del canvas):
-        la voce resta, con il resto del testo; sparisce solo se non rimane nulla."""
+        """Elimina la parte di evidenziazione sotto 'pos' (coordinate del canvas), insieme
+        a tutta l'evidenziazione che la prolunga senza interruzione, anche se composta da
+        voci diverse. Una voce resta con il resto del testo; sparisce solo se non rimane
+        nulla."""
         canvas = v.canvas
         if f.sottolineatura or f.pagina >= len(canvas.pagine) or v.documento is None:
             self.elimina_frammento(f)
@@ -16524,57 +16611,43 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
         if idx_t is None and idx_r is None:
             self.elimina_frammento(f)
             return
-        aveva_testo = bool(f.testo)
 
-        if idx_t is not None:
-            tratti, cols = f.tutti_tratti(), f.colori_tratti()
-            del tratti[idx_t]
-            del cols[idx_t]
-            if tratti:
-                f.tratto, f.tratti_extra, f.col_tratti = tratti[0], tratti[1:], cols
-                f.aggiorna_bbox()
-            elif f.rect_sel:       # restano solo selezioni rettangolari
-                rects, rcols = list(f.rect_sel), f.colori_rettangoli()
-                f.tratto, f.tratti_extra, f.col_tratti, f.spessore = None, [], [], None
-                f.rect_sel, f.col_sel = [], []
-                f.rect_pdf, f.rect_extra, f.col_rect = rects[0], rects[1:], rcols
-            else:
-                self.elimina_frammento(f)
-                return
-        else:
-            if f.tratto:
-                cols = f.colori_rettangoli()
-                del f.rect_sel[idx_r]
-                del cols[idx_r]
-                f.col_sel = cols
-                f.aggiorna_bbox()
-            else:
-                rects, cols = f.rettangoli(), f.colori_rettangoli()
-                del rects[idx_r]
-                del cols[idx_r]
-                if not rects:
-                    self.elimina_frammento(f)
-                    return
-                f.rect_pdf, f.rect_extra, f.col_rect = rects[0], rects[1:], cols
+        # Parti collegate: riquadri che si toccano oppure testo consecutivo (stessa regola
+        # usata per unire le selezioni: parole consecutive o righe consecutive, anche parziali)
+        try:
+            parole = v.documento[f.pagina].get_text("words")
+            parti = self._parti_evidenziazione_pagina(f, parole)
+            partenza = next(k for k, x in enumerate(parti)
+                            if x["f"] is f and x["t"] == ("t" if idx_t is not None else "r")
+                            and x["i"] == (idx_t if idx_t is not None else idx_r))
+        except Exception:
+            traceback.print_exc()
+            parti, partenza = [], None
+        if partenza is None:
+            self._rimuovi_parti_voce(f, v, {idx_t} if idx_t is not None else set(),
+                                     {idx_r} if idx_r is not None else set())
+            self.raccolta_modificata()
+            self._messaggio("🧽 Parte di evidenziazione eliminata")
+            return
+        tol = 1.5      # punti PDF: righe a contatto o separate da un filo
 
-        # Il testo della voce si ricalcola da cio' che resta evidenziato
-        if aveva_testo:
-            try:
-                pag = v.documento[f.pagina]
-                indici = _indici_frammento(pag.get_text("words"), f)
-                if indici:
-                    f.html, f.testo = estrai_frammento_strutturato(pag, None, indici=indici)
-                else:
-                    uri = crea_data_uri_regione(pag, f.rect_pdf, 2)
-                    f.html = ('<div style="text-align:center;">'
-                              f'<img src="{uri}" style="max-width:100%; height:auto;" /></div>')
-                    f.testo = ""
-            except Exception:
-                pass
-        f.__dict__.pop('_geo_segn', None)
-        self._richiedi_salvataggio({f.percorso_documento})
+        def toccano(i, j):
+            a, b = parti[i]["box"], parti[j]["box"]
+            if (a.x0 - tol <= b.x1 and b.x0 - tol <= a.x1
+                    and a.y0 - tol <= b.y1 and b.y0 - tol <= a.y1):
+                return True
+            return _righe_contigue(parole, parti[i]["w"], parti[j]["w"])
+
+        via = self._componente_contigua(len(parti), partenza, toccano)
+        per_voce = {}
+        for k in via:
+            x = parti[k]
+            dest = per_voce.setdefault(id(x["f"]), (x["f"], set(), set()))
+            (dest[1] if x["t"] == "t" else dest[2]).add(x["i"])
+        for g, via_t, via_r in per_voce.values():
+            self._rimuovi_parti_voce(g, v, via_t, via_r)
         self.raccolta_modificata()
-        self._messaggio("🧽 Parte di evidenziazione eliminata")
+        self._messaggio("🧽 Evidenziazione contigua eliminata")
 
     def _vai_a_frammento_da_item(self, item: QListWidgetItem):
         if item.data(RUOLO_NATIVO):
