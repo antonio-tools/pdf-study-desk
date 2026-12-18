@@ -936,7 +936,7 @@ from PyQt5.QtWidgets import (
     QSlider, QCheckBox, QProgressBar
 )
 from PyQt5.QtGui import QPixmap, QImage, QPainter, QColor, QTextDocument, QTextOption, QTextCharFormat, QPageSize, QKeySequence, QDrag, QCursor, QMouseEvent, QDesktopServices, QIcon
-from PyQt5.QtPrintSupport import QPrinter, QPrintDialog, QAbstractPrintDialog
+from PyQt5.QtPrintSupport import QPrinter, QPrintDialog, QAbstractPrintDialog, QPrintEngine
 from PyQt5.QtGui import QPageLayout
 from PyQt5.QtGui import QFontMetrics
 from PyQt5.QtCore import (Qt, QRect, QPoint, QMimeData, QSettings, QTimer, QUrl, QEvent,
@@ -14137,6 +14137,50 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
                 except OSError:
                     pass
 
+    def _pagine_da_stampare(self, stampante, n: int, corrente: int) -> list:
+        """Indici (da 0) delle pagine scelte nel dialogo di stampa.
+        Su Linux il campo "Pages" e "Page Set" non passano da printRange()/fromPage():
+        Qt li lascia tra le opzioni CUPS, che vanno lette (e tolte, per non applicarle
+        due volte se si stampa tramite QPainter). Solleva ValueError se l'intervallo
+        scritto non e' valido."""
+        chiave = QPrintEngine.PrintEnginePropertyKey(0xfe00)   # PPK_CupsOptions
+        motore = stampante.printEngine()
+        valore = motore.property(chiave)
+        elenco = list(valore) if isinstance(valore, (list, tuple)) else []
+        opzioni = dict(zip(elenco[::2], elenco[1::2]))
+        intervalli = str(opzioni.pop("page-ranges", "")).strip()
+        parita = opzioni.pop("page-set", "")
+        if elenco:
+            motore.setProperty(chiave, [x for coppia in opzioni.items() for x in coppia])
+
+        if stampante.printRange() == QPrinter.CurrentPage:
+            return [corrente]
+        if intervalli:
+            scelte = set()
+            for parte in filter(None, (x.strip() for x in intervalli.split(","))):
+                m = re.fullmatch(r"(\d*)\s*(-?)\s*(\d*)", parte)
+                if not m or not (m.group(1) or m.group(3)):
+                    raise ValueError(intervalli)
+                da = int(m.group(1) or 1)
+                a = int(m.group(3) or n) if m.group(2) else da
+                if da < 1 or a < da or da > n:
+                    raise ValueError(intervalli)
+                scelte.update(range(da - 1, min(a, n)))
+            pagine = sorted(scelte)
+        elif stampante.printRange() == QPrinter.PageRange:
+            da, a = max(1, stampante.fromPage()), min(n, stampante.toPage())
+            pagine = list(range(da - 1, a))
+        else:
+            pagine = list(range(n))
+        # pari/dispari riferite al numero di pagina del documento
+        if parita in ("odd", "even"):
+            resto = 0 if parita == "odd" else 1
+            pagine = [p for p in pagine if p % 2 == resto]
+        if stampante.pageOrder() == QPrinter.LastPageFirst:
+            pagine.reverse()
+            stampante.setPageOrder(QPrinter.FirstPageFirst)   # ordine gia' applicato qui
+        return pagine
+
     def stampa_corrente(self):
         """Stampa il PDF del tab corrente, comprese le modifiche non ancora salvate"""
         self._conferma_editor_testo()
@@ -14151,15 +14195,26 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
         dlg.setOption(QAbstractPrintDialog.PrintPageRange, True)
         dlg.setOption(QAbstractPrintDialog.PrintCurrentPage, True)
         dlg.setMinMax(1, n)
+        # spiegazione del campo "Pages" (presente solo nel dialogo Qt di Linux)
+        suggerimento = (
+            "Pagine singole e intervalli, separati da virgole.\n"
+            "Esempio: 1,3,5-7 stampa le pagine 1, 3, 5, 6 e 7.\n"
+            "Gli intervalli vanno scritti per intero (non 5-) e non devono sovrapporsi.\n"
+            f"Il documento ha {n} pagine.")
+        for nome in ("pagesRadioButton", "pagesLineEdit"):
+            campo = dlg.findChild(QWidget, nome)
+            if campo is not None:
+                campo.setToolTip(suggerimento)
         if dlg.exec_() != QDialog.Accepted:
             return
-        if stampante.printRange() == QPrinter.PageRange:
-            da, a = max(1, stampante.fromPage()), min(n, stampante.toPage())
-            pagine = list(range(da - 1, a))
-        elif stampante.printRange() == QPrinter.CurrentPage:
-            pagine = [v._pagina_corrente_stimata()]
-        else:
-            pagine = list(range(n))
+        try:
+            pagine = self._pagine_da_stampare(stampante, n, v._pagina_corrente_stimata())
+        except ValueError as e:
+            QMessageBox.warning(
+                self, "Stampa",
+                f"Intervallo di pagine non valido: {e}\n\n"
+                f"Esempio: 1,3,5-7 (il documento ha {n} pagine).")
+            return
         if not pagine:
             return
 
