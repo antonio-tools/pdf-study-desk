@@ -14112,7 +14112,10 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
             nome = (stampante.printerName() or "").strip()
             if nome:
                 cmd += ["-d", nome]
-            duplex = {QPrinter.DuplexLongSide: "two-sided-long-edge",
+            # "off" va detto esplicitamente: senza l'opzione CUPS usa il predefinito
+            # della stampante, che puo' essere il fronte-retro
+            duplex = {QPrinter.DuplexNone: "one-sided",
+                      QPrinter.DuplexLongSide: "two-sided-long-edge",
                       QPrinter.DuplexShortSide: "two-sided-short-edge"}.get(stampante.duplex())
             if duplex:
                 cmd += ["-o", f"sides={duplex}"]
