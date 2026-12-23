@@ -14095,20 +14095,20 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
         lp = shutil.which("lp")
         if not lp:
             return False
+        # I lavori lunghi possono bloccare la coda o la stampante: si inviano a blocchi.
+        # Il numero e' pari, cosi' in fronte-retro ogni blocco inizia su un foglio nuovo.
+        per_blocco = 30
+        blocchi = [pagine[i:i + per_blocco] for i in range(0, len(pagine), per_blocco)]
+        copie = max(1, stampante.copyCount())
+        giri, copie_lavoro = 1, copie
+        if len(blocchi) > 1 and copie > 1 and stampante.collateCopies():
+            giri, copie_lavoro = copie, 1     # copie fascicolate: una copia intera alla volta
+        totale, inviati = giri * len(blocchi), 0
         tmp = None
         try:
             dati = sorgente.tobytes(garbage=0, deflate=False)
-            d = fitz.open("pdf", dati)
-            try:
-                d.select(pagine)
-                fd, tmp = tempfile.mkstemp(suffix=".pdf", prefix="leggi_pdf_stampa_")
-                os.close(fd)
-                d.save(tmp, garbage=0, deflate=False)
-            finally:
-                d.close()
             titolo = Path(self.visualizzatore_corrente().percorso_corrente or "PDF").name
-            cmd = [lp, "-t", titolo, "-n", str(max(1, stampante.copyCount())),
-                   "-o", "fit-to-page"]
+            cmd = [lp, "-n", str(copie_lavoro), "-o", "fit-to-page"]
             nome = (stampante.printerName() or "").strip()
             if nome:
                 cmd += ["-d", nome]
@@ -14123,16 +14123,37 @@ nel testo aggiunto · Ctrl+Invio conferma testo · Esc annulla.
                 cmd += ["-o", "print-color-mode=monochrome"]
             if stampante.collateCopies() and stampante.copyCount() > 1:
                 cmd += ["-o", "collate=true"]
-            cmd.append(tmp)
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-            if r.returncode != 0:
-                print("lp:", r.stderr.strip(), file=sys.stderr)
-                return False
+            for _giro in range(giri):
+                for blocco in blocchi:
+                    d = fitz.open("pdf", dati)
+                    try:
+                        d.select(blocco)
+                        fd, tmp = tempfile.mkstemp(suffix=".pdf", prefix="leggi_pdf_stampa_")
+                        os.close(fd)
+                        # garbage=3 toglie dal file i dati delle pagine non incluse
+                        d.save(tmp, garbage=3, deflate=False)
+                    finally:
+                        d.close()
+                    parte = f" ({inviati + 1} di {totale})" if totale > 1 else ""
+                    r = subprocess.run(cmd + ["-t", titolo + parte, tmp],
+                                       capture_output=True, text=True, timeout=60)
+                    if r.returncode != 0:
+                        raise RuntimeError("lp: " + r.stderr.strip())
+                    inviati += 1
+                    os.remove(tmp)
+                    tmp = None
             self._messaggio(f"🖨 {len(pagine)} pagine inviate alla stampante", 4000)
             return True
-        except Exception:
+        except Exception as e:
             traceback.print_exc()
-            return False
+            if not inviati:
+                return False
+            # una parte e' gia' in coda: il metodo di riserva la stamperebbe due volte
+            QMessageBox.warning(
+                self, "Stampa",
+                f"Inviati solo {inviati} blocchi su {totale} (da {per_blocco} pagine).\n"
+                f"Controlla la coda prima di stampare le pagine mancanti.\n\n{e}")
+            return True
         finally:
             if tmp:
                 try:
